@@ -12,7 +12,7 @@
         "baseURL": "http://127.0.0.1:8080/v1"
       },
       "models": {
-        "qwen4-35b-a3b-gq4km": {
+        "qwen4-35b-a3b-lamq-19.1": {
           "name": "Qwen4-35B-A3B",
           "limit": {
             "context": 131072,
@@ -35,7 +35,7 @@
   "agent": {
     "build": {
       "mode": "primary",
-      "model": "janas/qwen4-35b-a3b-gq4km",
+      "model": "janas/qwen4-35b-a3b-lamq-19.1",
       "permission": {
         "edit": "allow",
         "bash": "allow"
@@ -43,7 +43,7 @@
     },
     "plan": {
       "mode": "primary",
-      "model": "janas/qwen4-35b-a3b-gq4km",
+      "model": "janas/qwen4-35b-a3b-lamq-19.1",
       "permission": {
         "edit": "deny",
         "bash": "deny"
@@ -52,7 +52,7 @@
     "code-reviewer": {
       "description": "Reviews code for best practices and potential issues",
       "mode": "subagent",
-      "model": "janas/qwen4-35b-a3b-gq4km",
+      "model": "janas/qwen4-35b-a3b-lamq-19.1",
       "prompt": "You are a code reviewer. Focus on security, performance, and maintainability.",
       "permission": {
         "edit": "deny"

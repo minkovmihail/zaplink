@@ -87,6 +87,8 @@ Preserve working code.
 
 You can ask me clarifying questions at any time.
 
+Do not run emulator.
+
 After implementation:
 
 - Run Gradle compilation.

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+        Base theme. The real UI is rendered with Jetpack Compose and
+        Material 3 (see com.zaplink.ui.theme); this only provides a
+        sane window background before the first frame is drawn.
+    -->
+    <style name="Theme.ZapLink" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@android:color/white</item>
+    </style>
+</resources>
