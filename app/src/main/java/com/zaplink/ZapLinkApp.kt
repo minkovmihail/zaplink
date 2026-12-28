@@ -1,18 +1,21 @@
 package com.zaplink
 
 import android.app.Application
+import com.zaplink.server.EmbeddedServer
 
 /**
  * Application entry point for ZapLink.
  *
- * M0 keeps this minimal: no dependency injection, no background
- * services, no server. Future milestones will wire dependencies
- * here or in a dedicated object graph.
+ * M1 introduces manual dependency injection: a single
+ * [EmbeddedServer] instance is owned here for the whole process,
+ * which guarantees there can never be duplicate server instances.
  */
 class ZapLinkApp : Application() {
 
-    override fun onCreate() {
-        super.onCreate()
-        // Intentionally empty for M0.
-    }
+    /**
+     * The one and only embedded HTTP server for this process.
+     * Lazily created on first access; the [EmbeddedServer] itself
+     * enforces single-instance semantics.
+     */
+    val server: EmbeddedServer by lazy { EmbeddedServer() }
 }

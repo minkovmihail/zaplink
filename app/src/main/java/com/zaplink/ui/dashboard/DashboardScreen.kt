@@ -19,25 +19,46 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.zaplink.server.ServerStatus
 import com.zaplink.ui.theme.ZapLinkTheme
 
 /**
- * M0 dashboard.
+ * M1 dashboard.
  *
- * Shows the app identity, the (not yet running) server status,
- * the future "Start Sharing" action, and an empty recent-transfers
- * list. No behaviour is wired up yet — that arrives with M1.
+ * Shows the app identity, the reactive server status, the LAN address,
+ * and Start/Stop sharing controls. All state is observed reactively
+ * from [ServerViewModel]; nothing here owns server logic.
  */
 @Composable
 fun DashboardScreen(
-    onStartSharing: () -> Unit = {},
+    viewModel: ServerViewModel,
 ) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    DashboardScreen(
+        uiState = uiState,
+        onStartSharing = viewModel::startSharing,
+        onStopSharing = viewModel::stopSharing,
+    )
+}
+
+@Composable
+fun DashboardScreen(
+    uiState: DashboardUiState,
+    onStartSharing: () -> Unit,
+    onStopSharing: () -> Unit,
+) {
+    val status = uiState.status
+    val localAddress = uiState.localAddress ?: status.localAddress
+    val isRunning = status.isRunning
+
     Scaffold { innerPadding ->
         Column(
             modifier = Modifier
@@ -71,32 +92,83 @@ fun DashboardScreen(
                     containerColor = MaterialTheme.colorScheme.surfaceVariant,
                 ),
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(20.dp),
-                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Server status",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = if (isRunning) "Running" else "Stopped",
+                                style = MaterialTheme.typography.titleLarge,
+                                modifier = Modifier.semantics {
+                                    contentDescription = "Server status: ${if (isRunning) "Running" else "Stopped"}"
+                                },
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        if (isRunning) {
+                            Button(onClick = onStopSharing) {
+                                Text("Stop Sharing")
+                            }
+                        } else {
+                            Button(onClick = onStartSharing) {
+                                Text("Start Sharing")
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    HorizontalDivider()
+                    Spacer(Modifier.height(12.dp))
+
+                    // LAN address / share URL.
+                    if (isRunning && status.shareUrl != null) {
                         Text(
-                            text = "Server status",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "Stopped",
-                            style = MaterialTheme.typography.titleLarge,
+                            text = "Reachable at ${status.shareUrl}",
+                            style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.semantics {
-                                contentDescription = "Server status: Stopped"
+                                contentDescription = "Share URL: ${status.shareUrl}"
                             },
                         )
+                    } else if (localAddress != null) {
+                        Text(
+                            text = "Local address: $localAddress:${ServerStatus.Stopped.port}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.semantics {
+                                contentDescription = "Local address: $localAddress"
+                            },
+                        )
+                    } else {
+                        Text(
+                            text = "No local network address found. Connect to Wi-Fi to share.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
-                    Button(
-                        onClick = onStartSharing,
-                        enabled = false, // Server foundation arrives in M1.
-                    ) {
-                        Text("Start Sharing")
+
+                    // Startup failure, if any.
+                    status.errorMessage?.let { error ->
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.semantics {
+                                contentDescription = "Server error: $error"
+                            },
+                        )
                     }
                 }
             }
@@ -130,6 +202,36 @@ fun DashboardScreen(
 @Composable
 private fun DashboardScreenPreview() {
     ZapLinkTheme {
-        DashboardScreen()
+        DashboardScreen(
+            uiState = DashboardUiState(
+                status = ServerStatus(
+                    state = ServerStatus.State.RUNNING,
+                    localAddress = "192.168.1.42",
+                    port = 8080,
+                ),
+                localAddress = "192.168.1.42",
+            ),
+            onStartSharing = {},
+            onStopSharing = {},
+        )
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun DashboardScreenStoppedPreview() {
+    ZapLinkTheme {
+        DashboardScreen(
+            uiState = DashboardUiState(
+                status = ServerStatus(
+                    state = ServerStatus.State.STOPPED,
+                    localAddress = "192.168.1.42",
+                    port = 8080,
+                ),
+                localAddress = "192.168.1.42",
+            ),
+            onStartSharing = {},
+            onStopSharing = {},
+        )
     }
 }
