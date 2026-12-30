@@ -4,6 +4,21 @@
     <!-- Required for the future embedded local HTTP server. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!--
+      Media browsing via MediaStore only — no broad storage access.
+      READ_EXTERNAL_STORAGE is the media-read permission on API ≤ 32
+      (capped here so it is stripped on 33+); the granular READ_MEDIA_*
+      permissions replace it on API 33+. Files outside the media
+      collections (e.g. APKs in Downloads) are shared through explicit
+      user picks (SAF), which need no manifest permission.
+    -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+
     <application
         android:name=".ZapLinkApp"
         android:allowBackup="false"

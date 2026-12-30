@@ -161,3 +161,24 @@ cloud services, or accounts.
   Leave them untouched; never commit or revert them without being
   asked.
 
+## Verified facts & lessons (M2 file API)
+
+- `java.io.RandomAccessFile` has NO `(FileDescriptor, String)`
+  constructor (not in the Android SDK, not in standard Java). To get
+  random access over a content-URI fd:
+  `FileInputStream(descriptor.fileDescriptor).channel` →
+  `FileChannel`. Closing the FileChannel closes the underlying stream
+  and fd; the `ParcelFileDescriptor` wrapper is then abandoned on
+  purpose (never close both).
+- Ktor 3.6.3 names the 416 status
+  `HttpStatusCode.RequestedRangeNotSatisfiable` (not
+  `RangeNotSatisfiable`).
+- Ktor 3 client test APIs verified via javap:
+  `io.ktor.client.request.header` (request builder),
+  `io.ktor.client.statement.readRawBytes` (binary body),
+  `ByteWriteChannel.writeFully(bytes, offset, length)` (streaming).
+- MediaStore `_id` is per-collection, so shared-file ids carry a
+  collection prefix (`img:`/`vid:`/`aud:`); SAF ids are
+  `usr:` + SHA-256(uri) prefix. Client-supplied ids are always
+  re-validated server-side, never treated as paths.
+

@@ -116,3 +116,5 @@ echo "Launching $APP_ID/$MAIN_ACTIVITY ..."
 "$ADB" shell am start -n "$APP_ID/$MAIN_ACTIVITY"
 
 echo "Done. ZapLink is running."
+
+#adb forward tcp:8080 tcp:8080

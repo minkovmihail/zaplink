@@ -5,22 +5,6 @@
     "buffer": "5%"
   },
   "providers": {
-   "janas": {
-      "name": "Janas Local",
-      "package": "@opencode/ai/providers/openai-compatible",
-      "settings": {
-        "baseURL": "http://127.0.0.1:8080/v1"
-      },
-      "models": {
-        "qwen4-35b-a3b-gq4km": {
-          "name": "Qwen4-35B-A3B",
-          "limit": {
-            "context": 131072,
-            "output": 32768
-          }
-        }
-      }
-    },
     "llama": {
       "name": "LLAMA",
       "package": "@opencode/ai/providers/openai-compatible",
@@ -41,7 +25,7 @@
   "agent": {
     "build": {
       "mode": "primary",
-      "model": "janas/qwen4-35b-a3b-gq4km",
+      "model": "llama/35b-a3b-q4_K_M",
       "permission": {
         "edit": "allow",
         "bash": "allow"
@@ -49,7 +33,7 @@
     },
     "plan": {
       "mode": "primary",
-      "model": "janas/qwen4-35b-a3b-gq4km",
+      "model": "llama/35b-a3b-q4_K_M",
       "permission": {
         "edit": "deny",
         "bash": "deny"
@@ -58,7 +42,7 @@
     "code-reviewer": {
       "description": "Reviews code for best practices and potential issues",
       "mode": "subagent",
-      "model": "janas/qwen4-35b-a3b-gq4km",
+      "model": "llama/35b-a3b-q4_K_M",
       "prompt": "You are a code reviewer. Focus on security, performance, and maintainability.",
       "permission": {
         "edit": "deny"

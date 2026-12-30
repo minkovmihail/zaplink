@@ -1,5 +1,7 @@
 package com.zaplink.server
 
+import com.zaplink.transfer.FileRepository
+import com.zaplink.transfer.SharedFile
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.Application
@@ -32,10 +34,13 @@ import java.net.Socket
  *   on port 8080 so LAN devices can reach the server.
  * @param localAddressResolver Supplies the phone's LAN IPv4 address
  *   (used by the info endpoint). Injectable for testing.
+ * @param fileRepository Source of shareable files exposed by the
+ *   M2 file API and the browser home page.
  */
 class EmbeddedServer(
     private val config: ServerConfig = ServerConfig(),
     private val localAddressResolver: () -> String? = { NetworkAddressProvider.getLocalIpv4Address() },
+    private val fileRepository: FileRepository,
 ) {
 
     private val mutex = Any()
@@ -61,7 +66,7 @@ class EmbeddedServer(
         }
 
         val candidate = embeddedServer(CIO, port = config.port, host = config.host) {
-            zapLinkModule(config, localAddressResolver)
+            zapLinkModule(config, localAddressResolver, fileRepository)
         }
 
         try {
@@ -193,6 +198,7 @@ private const val APP_VERSION = "0.1.0"
 internal fun Application.zapLinkModule(
     config: ServerConfig,
     localAddressResolver: () -> String?,
+    fileRepository: FileRepository,
 ) {
     install(ContentNegotiation) {
         json()
@@ -212,21 +218,40 @@ internal fun Application.zapLinkModule(
         }
 
         get("/") {
+            val files = fileRepository.listFiles()
             call.respondText(
-                text = buildHomePage(),
+                text = buildHomePage(files),
                 contentType = ContentType.Text.Html,
                 status = HttpStatusCode.OK,
             )
         }
+
+        fileRoutes(fileRepository)
     }
 }
 
 /**
- * Minimal self-contained HTML page confirming the server is
- * reachable. No external assets, no scripts: works offline on any
- * device that can reach the LAN.
+ * Minimal self-contained HTML page serving as the LAN browser
+ * interface: server status plus the list of shareable files with
+ * download links. No external assets, no scripts: works offline on
+ * any device that can reach the LAN.
  */
-private fun buildHomePage(): String = """
+private fun buildHomePage(files: List<SharedFile>): String {
+    val fileList = if (files.isEmpty()) {
+        "<p class=\"empty\">No files available yet. Add files from the ZapLink app on your phone.</p>"
+    } else {
+        val items = files.joinToString(separator = "\n                ") { file ->
+            """
+                <li>
+                    <a class="download" href="/api/v1/files/${file.id}" download>${escapeHtml(file.name)}</a>
+                    <span class="meta">${escapeHtml(file.mimeType)} &middot; ${humanReadableSize(file.sizeBytes)} &middot; ${escapeHtml(file.source.label)}</span>
+                </li>
+            """.trimIndent()
+        }
+        "<ul class=\"files\">\n                $items\n            </ul>"
+    }
+
+    return """
     <!DOCTYPE html>
     <html lang="en">
     <head>
@@ -244,16 +269,36 @@ private fun buildHomePage(): String = """
                 justify-content: center;
             }
             main {
-                max-width: 32rem;
+                max-width: 40rem;
                 width: 100%;
             }
             h1 { color: #7fd0ff; }
+            h2 { color: #b8c4cc; font-size: 1.1rem; margin-top: 2rem; }
             .status {
                 padding: 1rem;
                 border-radius: 8px;
                 background: #17321f;
                 border: 1px solid #2e7d46;
             }
+            ul.files { list-style: none; padding: 0; margin: 1rem 0; }
+            ul.files li {
+                display: flex;
+                flex-wrap: wrap;
+                align-items: baseline;
+                gap: 0.5rem;
+                padding: 0.6rem 0.25rem;
+                border-bottom: 1px solid #232a31;
+            }
+            a.download {
+                color: #7fd0ff;
+                font-weight: 600;
+                text-decoration: none;
+                word-break: break-all;
+            }
+            a.download:hover { text-decoration: underline; }
+            .meta { color: #8b98a1; font-size: 0.85rem; }
+            .empty { color: #8b98a1; }
+            .refresh { color: #7fd0ff; font-size: 0.9rem; }
         </style>
     </head>
     <body>
@@ -263,7 +308,39 @@ private fun buildHomePage(): String = """
                 <strong>Server status: running</strong>
                 <p>This server is reachable. You can share files from your phone to this device.</p>
             </div>
+            <h2>Files (${files.size})</h2>
+            $fileList
+            <p><a class="refresh" href="/">Refresh</a></p>
         </main>
     </body>
     </html>
 """.trimIndent()
+}
+
+/** Escapes text for safe inclusion in HTML. */
+private fun escapeHtml(value: String): String = value
+    .replace("&", "&amp;")
+    .replace("<", "&lt;")
+    .replace(">", "&gt;")
+    .replace("\"", "&quot;")
+    .replace("'", "&#39;")
+
+/** Human-readable byte size, e.g. `1.5 MB`. */
+private fun humanReadableSize(bytes: Long): String {
+    if (bytes <= 0) return "0 B"
+    val units = listOf("B", "KB", "MB", "GB", "TB")
+    var value = bytes.toDouble()
+    var index = 0
+    while (value >= 1024.0 && index < units.lastIndex) {
+        value /= 1024.0
+        index++
+    }
+    return if (index == 0) "${bytes} B" else "%.1f %s".format(value, units[index])
+}
+
+/** Short human label for a file's origin, shown in the browser UI. */
+private val com.zaplink.transfer.FileSource.label: String
+    get() = when (this) {
+        com.zaplink.transfer.FileSource.MEDIA -> "device media"
+        com.zaplink.transfer.FileSource.USER_ADDED -> "user added"
+    }

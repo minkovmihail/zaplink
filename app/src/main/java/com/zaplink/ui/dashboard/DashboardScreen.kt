@@ -16,6 +16,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,12 +41,14 @@ import com.zaplink.ui.theme.ZapLinkTheme
 @Composable
 fun DashboardScreen(
     viewModel: ServerViewModel,
+    onAddFiles: () -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     DashboardScreen(
         uiState = uiState,
         onStartSharing = viewModel::startSharing,
         onStopSharing = viewModel::stopSharing,
+        onAddFiles = onAddFiles,
     )
 }
 
@@ -54,6 +57,7 @@ fun DashboardScreen(
     uiState: DashboardUiState,
     onStartSharing: () -> Unit,
     onStopSharing: () -> Unit,
+    onAddFiles: () -> Unit = {},
 ) {
     val status = uiState.status
     val localAddress = uiState.localAddress ?: status.localAddress
@@ -173,7 +177,24 @@ fun DashboardScreen(
                 }
             }
 
-            Spacer(Modifier.height(32.dp))
+            Spacer(Modifier.height(24.dp))
+
+            // User-selected files (SAF): files MediaStore does not
+            // index, e.g. APKs or documents in Downloads.
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = onAddFiles) {
+                    Text("Add files")
+                }
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = "Pick files to share with devices on your network.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            Spacer(Modifier.height(24.dp))
 
             // Recent transfers.
             Text(

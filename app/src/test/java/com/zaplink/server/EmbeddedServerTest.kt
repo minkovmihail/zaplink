@@ -69,6 +69,7 @@ class EmbeddedServerTest {
         server = EmbeddedServer(
             config = ServerConfig(port = port),
             localAddressResolver = { "10.0.0.5" },
+            fileRepository = FakeFileRepository(),
         )
 
         assertTrue("start should succeed", server!!.start().isSuccess)
@@ -89,6 +90,7 @@ class EmbeddedServerTest {
         server = EmbeddedServer(
             config = ServerConfig(port = port),
             localAddressResolver = { null },
+            fileRepository = FakeFileRepository(),
         )
 
         assertTrue(server!!.start().isSuccess)
@@ -110,6 +112,7 @@ class EmbeddedServerTest {
             val candidate = EmbeddedServer(
                 config = ServerConfig(port = blocked.localPort),
                 localAddressResolver = { null },
+                fileRepository = FakeFileRepository(),
             )
 
             val result = candidate.start()
@@ -132,6 +135,7 @@ class EmbeddedServerTest {
         val candidate = EmbeddedServer(
             config = ServerConfig(host = "127.0.0.2", port = port),
             localAddressResolver = { null },
+            fileRepository = FakeFileRepository(),
         )
 
         val result = candidate.start()
@@ -151,7 +155,10 @@ class EmbeddedServerTest {
 
     @Test
     fun `stop without start is a no-op`() {
-        val candidate = EmbeddedServer(config = ServerConfig(port = freePort()))
+        val candidate = EmbeddedServer(
+            config = ServerConfig(port = freePort()),
+            fileRepository = FakeFileRepository(),
+        )
         candidate.stop()
         assertEquals(ServerStatus.State.STOPPED, candidate.status.value.state)
     }
@@ -162,6 +169,7 @@ class EmbeddedServerTest {
         server = EmbeddedServer(
             config = ServerConfig(port = port),
             localAddressResolver = { "192.168.4.9" },
+            fileRepository = FakeFileRepository(),
         )
         server!!.start()
         val info = runBlocking {
@@ -174,6 +182,7 @@ class EmbeddedServerTest {
         val candidate = EmbeddedServer(
             config = ServerConfig(port = port),
             localAddressResolver = { "127.0.0.1" },
+            fileRepository = FakeFileRepository(),
         )
         assertTrue("start should succeed", candidate.start().isSuccess)
         return candidate
