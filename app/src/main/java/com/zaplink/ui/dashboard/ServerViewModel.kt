@@ -58,13 +58,20 @@ class ServerViewModel(
 
     fun startSharing() {
         viewModelScope.launch {
-            server.start()
+            // start() performs blocking socket I/O (bind + probe);
+            // Android forbids network I/O on the main thread.
+            withContext(Dispatchers.IO) {
+                server.start()
+            }
         }
     }
 
     fun stopSharing() {
         viewModelScope.launch {
-            server.stop()
+            // stop() blocks on the shutdown handshake; keep it off Main.
+            withContext(Dispatchers.IO) {
+                server.stop()
+            }
         }
     }
 
