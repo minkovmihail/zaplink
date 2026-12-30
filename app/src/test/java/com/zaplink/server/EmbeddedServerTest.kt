@@ -13,6 +13,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.ConnectException
 import java.net.ServerSocket
 
 /**
@@ -120,6 +121,32 @@ class EmbeddedServerTest {
             assertEquals(ServerStatus.State.STOPPED, candidate.status.value.state)
             assertNotNull(candidate.status.value.errorMessage)
         }
+    }
+
+    @Test
+    fun `probe failure keeps the underlying cause diagnosable`() {
+        // Bind to a loopback alias the localhost probe never targets,
+        // so the probe is guaranteed to be refused. The failure must
+        // carry the probe's cause instead of swallowing it.
+        val port = freePort()
+        val candidate = EmbeddedServer(
+            config = ServerConfig(host = "127.0.0.2", port = port),
+            localAddressResolver = { null },
+        )
+
+        val result = candidate.start()
+        assertTrue("start should fail when the probe cannot connect", result.isFailure)
+        assertTrue(
+            "failure should carry the probe cause",
+            result.exceptionOrNull()?.cause is ConnectException,
+        )
+        assertEquals(ServerStatus.State.STOPPED, candidate.status.value.state)
+        val errorMessage = candidate.status.value.errorMessage
+        assertNotNull("error message should be set", errorMessage)
+        assertTrue(
+            "error message should surface the cause",
+            errorMessage!!.contains("ConnectException"),
+        )
     }
 
     @Test

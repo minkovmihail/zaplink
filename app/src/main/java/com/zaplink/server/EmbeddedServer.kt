@@ -66,9 +66,10 @@ class EmbeddedServer(
 
         try {
             candidate.start(wait = false)
-            if (!isListening()) {
+            isListening().onFailure { probeFailure ->
                 throw ServerStartFailedException(
                     "Server did not begin listening on port ${config.port}",
+                    probeFailure,
                 )
             }
         } catch (e: Exception) {
@@ -85,6 +86,7 @@ class EmbeddedServer(
                     is ServerStartFailedException -> e
                     else -> ServerStartFailedException(
                         "Failed to start server: ${e.message ?: e::class.java.simpleName}",
+                        e,
                     )
                 },
             )
@@ -121,16 +123,32 @@ class EmbeddedServer(
      * Probes localhost to confirm the engine is actually accepting
      * connections. Ktor's CIO engine can defer bind failures, so a
      * successful [start] alone does not guarantee the port is live.
+     *
+     * Returns [Result.failure] with the probe's cause when the port
+     * is unreachable, so the failure stays diagnosable instead of
+     * being silently swallowed.
      */
-    private fun isListening(): Boolean = runCatching {
+    private fun isListening(): Result<Unit> = runCatching {
         Socket().use { socket ->
             socket.connect(InetSocketAddress("127.0.0.1", config.port), ProbeTimeoutMs)
         }
-    }.isSuccess
+    }
 
-    private fun describeFailure(e: Exception): String = when (e) {
-        is BindException -> "Port ${config.port} is already in use."
-        else -> "Failed to start server: ${e.message ?: e::class.java.simpleName}"
+    /**
+     * Builds the user-facing error message. Includes the exception
+     * cause when present so low-level failures (e.g. a refused probe
+     * connection) remain visible in the UI instead of being hidden
+     * behind a generic message.
+     */
+    private fun describeFailure(e: Exception): String {
+        val base = when (e) {
+            is BindException -> "Port ${config.port} is already in use."
+            else -> "Failed to start server: ${e.message ?: e::class.java.simpleName}"
+        }
+        val cause = e.cause ?: return base
+        val causeText = cause.message?.let { "${cause::class.java.simpleName}: $it" }
+            ?: cause::class.java.simpleName
+        return "$base (caused by $causeText)"
     }
 
     private companion object {
@@ -149,7 +167,8 @@ class PortInUseException(port: Int, cause: Throwable? = null) :
     Exception("Port $port is already in use; try again later.", cause)
 
 /** Internal: server started but never began listening. */
-private class ServerStartFailedException(message: String) : Exception(message)
+private class ServerStartFailedException(message: String, cause: Throwable? = null) :
+    Exception(message, cause)
 
 /**
  * JSON payload returned by `GET /api/v1/info`.

@@ -124,3 +124,40 @@ Explicit user actions > background automation.
 The application must work without internet access,
 cloud services, or accounts.
 
+## Verified facts & lessons (Phase 2 debugging)
+
+- Android throws `NetworkOnMainThreadException` for any socket
+  I/O on the main thread (default since API 11, independent of
+  StrictMode). Any blocking network call reached from a
+  `viewModelScope.launch` coroutine (Main dispatcher) must be
+  wrapped in `withContext(Dispatchers.IO)`. This silently produced
+  the "Server did not begin listening on port 8080" false negative
+  until `ServerViewModel.startSharing()/stopSharing()` were fixed.
+- Ktor 3.6.3 CIO: `embeddedServer(...).start(wait = false)`
+  blocks internally (`runBlocking`) until the server socket is
+  actually bound. If it returns without throwing, the port is live.
+  `EmbeddedServer.isListening()` is a defensive probe returning
+  `Result<Unit>`; its failure cause is chained into
+  `ServerStartFailedException` and surfaced via
+  `ServerStatus.errorMessage`. Never swallow probe exceptions with
+  a bare `runCatching { ... }.isSuccess` again.
+- The UI's only diagnostic channel is `ServerStatus.errorMessage`
+  (`ServerViewModel` discards the `Result` from `start()`). Route
+  user-visible diagnostics through the status flow.
+- Desktop JVM unit tests (`testDebugUnitTest`) do NOT enforce
+  main-thread network restrictions, so Main-thread I/O bugs and
+  ANR/jank are invisible there. They must be caught by review or
+  device testing, not by the JVM suite.
+- `EmbeddedServerTest` patterns: dynamic ports via
+  `ServerSocket(0)`; the probe-failure path is forced
+  deterministically by binding the server to loopback alias
+  `127.0.0.2` (the probe targets `127.0.0.1`, so the connection is
+  refused). Works on Linux/macOS/Windows loopback semantics.
+- Emulator note: an in-process probe to `127.0.0.1` reaches the
+  app's own server; the `10.0.2.2` alias only matters for
+  client-to-host access from the emulator, never for self-probes.
+- The working tree may contain the user's own uncommitted changes
+  (e.g. `.gitignore`, `opencode.json`, `package-lock.json`).
+  Leave them untouched; never commit or revert them without being
+  asked.
+

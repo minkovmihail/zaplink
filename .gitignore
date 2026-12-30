@@ -24,3 +24,5 @@ Thumbs.db
 *.aab
 *.ap_
 *.dex
+
+opencode.json
