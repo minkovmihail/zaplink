@@ -20,6 +20,7 @@ data class DashboardUiState(
     val boundPort: Int? = null,
     val serverUrl: String? = null,
     val lastError: String? = null,
+    val mediaAccessGranted: Boolean = false,
 ) {
     val isRunning: Boolean get() = serverStatus == ServerStatus.Running
 }
@@ -29,10 +30,20 @@ data class DashboardUiState(
  * explicit user actions; server state is observed reactively
  * through [uiState]. The server itself is owned by the
  * application (single instance), not by this ViewModel.
+ *
+ * [mediaAccessChecker] reports whether the media permissions
+ * needed by the M2 file catalog are currently granted; it is
+ * re-read after every permission request via
+ * [refreshMediaAccess]. It defaults to `false` for tests.
  */
 class DashboardViewModel(
     private val server: EmbeddedServer,
+    private val mediaAccessChecker: () -> Boolean = { false },
 ) : ViewModel() {
+
+    private val _mediaAccessGranted = kotlinx.coroutines.flow.MutableStateFlow(
+        runCatching(mediaAccessChecker).getOrDefault(false),
+    )
 
     val uiState: StateFlow<DashboardUiState> =
         combine(
@@ -40,7 +51,8 @@ class DashboardViewModel(
             server.localAddress,
             server.boundPort,
             server.lastError,
-        ) { status, localAddress, boundPort, lastError ->
+            _mediaAccessGranted,
+        ) { status, localAddress, boundPort, lastError, mediaAccessGranted ->
             DashboardUiState(
                 serverStatus = status,
                 localAddress = localAddress,
@@ -51,12 +63,18 @@ class DashboardViewModel(
                     null
                 },
                 lastError = lastError,
+                mediaAccessGranted = mediaAccessGranted,
             )
         }.stateIn(
             scope = viewModelScope,
             started = SharingStarted.Eagerly,
             initialValue = DashboardUiState(),
         )
+
+    /** Re-reads the media-permission grant state (call after a permission request returns). */
+    fun refreshMediaAccess() {
+        _mediaAccessGranted.value = runCatching(mediaAccessChecker).getOrDefault(false)
+    }
 
     fun startSharing() {
         viewModelScope.launch { server.start() }
@@ -74,9 +92,12 @@ class DashboardViewModel(
     }
 
     companion object {
-        fun factory(server: EmbeddedServer): ViewModelProvider.Factory =
+        fun factory(
+            server: EmbeddedServer,
+            mediaAccessChecker: () -> Boolean = { false },
+        ): ViewModelProvider.Factory =
             viewModelFactory {
-                initializer { DashboardViewModel(server) }
+                initializer { DashboardViewModel(server, mediaAccessChecker) }
             }
     }
 }

@@ -1,6 +1,8 @@
 package com.zaplink.server
 
 import com.zaplink.core.ServerStatus
+import com.zaplink.transfer.EmptyFileCatalog
+import com.zaplink.transfer.FileCatalog
 import io.ktor.server.cio.CIO
 import io.ktor.server.cio.CIOApplicationEngine
 import io.ktor.server.engine.EmbeddedServer
@@ -38,6 +40,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class EmbeddedServer(
     val config: ServerConfig = ServerConfig.DEFAULT,
     private val addressProvider: NetworkAddressProvider = NetworkAddressProvider(),
+    private val fileCatalog: FileCatalog = EmptyFileCatalog,
 ) {
 
     private val mutex = Mutex()
@@ -87,6 +90,7 @@ class EmbeddedServer(
                     config = config,
                     addressProvider = addressProvider,
                     boundPort = { resolvedPort() },
+                    fileCatalog = fileCatalog,
                 )
             }
         } catch (e: Exception) {

@@ -47,8 +47,11 @@ fun DashboardScreen(
     localAddress: String? = null,
     serverUrl: String? = null,
     lastError: String? = null,
+    mediaAccessGranted: Boolean = false,
     onStartSharing: () -> Unit = {},
     onStopSharing: () -> Unit = {},
+    onRequestMediaAccess: () -> Unit = {},
+    onAddFiles: () -> Unit = {},
 ) {
     Scaffold(
         topBar = {
@@ -79,6 +82,31 @@ fun DashboardScreen(
 
             if (serverStatus == ServerStatus.Running && serverUrl != null) {
                 ConnectionCard(localAddress = localAddress, serverUrl = serverUrl)
+            }
+
+            if (serverStatus == ServerStatus.Running && !mediaAccessGranted) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Media access is not granted, so no MediaStore files can be listed.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(
+                        onClick = onRequestMediaAccess,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(text = "Grant Media Access")
+                    }
+                }
+            }
+
+            if (serverStatus == ServerStatus.Running) {
+                Button(
+                    onClick = onAddFiles,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(text = "Add Files to Share")
+                }
             }
 
             if (serverStatus == ServerStatus.Error && lastError != null) {

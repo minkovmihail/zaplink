@@ -10,9 +10,9 @@
       "package": "@opencode/ai/providers/openai-compatible",
       "settings": {
         "baseURL": "http://127.0.0.1:9931/v1",
-        "headerTimeout": 1800000,
-        "chunkTimeout": 1800000,
-        "timeout": 1800000
+        "headerTimeout": 18000000,
+        "chunkTimeout": 18000000,
+        "timeout": 18000000
       },
       "models": {
         "qwen4:35b-a3b-q4_K_M": {

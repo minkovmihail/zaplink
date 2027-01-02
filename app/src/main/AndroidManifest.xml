@@ -2,9 +2,22 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- Required by the local HTTP server (M1): binding a socket and
-         accepting connections on the local network. No other
-         permissions are requested. -->
+         accepting connections on the local network. -->
     <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- M2 file browsing: user-visible media only, via MediaStore.
+         Android 13+ (API 33) uses granular media permissions;
+         older versions use READ_EXTERNAL_STORAGE (scoped storage
+         still applies from API 29). No MANAGE_EXTERNAL_STORAGE
+         ("all files access") is ever requested. Files outside
+         MediaStore (e.g. .apk) are reached only via user-picked
+         SAF grants. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
 
     <application
         android:name=".ZapLinkApp"
