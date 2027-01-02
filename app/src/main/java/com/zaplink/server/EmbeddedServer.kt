@@ -1,346 +1,174 @@
 package com.zaplink.server
 
-import com.zaplink.transfer.FileRepository
-import com.zaplink.transfer.SharedFile
-import io.ktor.http.ContentType
-import io.ktor.http.HttpStatusCode
-import io.ktor.server.application.Application
-import io.ktor.server.application.install
+import com.zaplink.core.ServerStatus
 import io.ktor.server.cio.CIO
+import io.ktor.server.cio.CIOApplicationEngine
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.embeddedServer
-import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
-import io.ktor.server.response.respond
-import io.ktor.server.response.respondText
-import io.ktor.server.routing.get
-import io.ktor.server.routing.routing
-import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.serialization.Serializable
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.net.BindException
-import java.net.InetSocketAddress
-import java.net.Socket
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * The embedded Ktor CIO HTTP server.
+ * Owns the single embedded Ktor CIO server for the app.
  *
- * Deliberately free of any Compose or Android UI dependencies: the
- * UI observes [status] and calls [start]/[stop]. The instance owns
- * its own server job, so lifecycle cleanup happens inside [stop].
+ * Independent of Compose: the UI observes [status],
+ * [localAddress], [boundPort] and [lastError] as [StateFlow]s
+ * and calls the suspend [start]/[stop]. All start/stop work
+ * happens off the main thread; no `GlobalScope` is used.
  *
- * @param config Bind host/port; the default binds to all interfaces
- *   on port 8080 so LAN devices can reach the server.
- * @param localAddressResolver Supplies the phone's LAN IPv4 address
- *   (used by the info endpoint). Injectable for testing.
- * @param fileRepository Source of shareable files exposed by the
- *   M2 file API and the browser home page.
+ * At most one engine exists at a time. [start] is idempotent:
+ * calling it while running is a no-op returning `true`, and
+ * concurrent start/stop calls are serialized with a [Mutex].
+ * A failed bind (for example a port conflict) leaves no engine
+ * behind and reports [ServerStatus.Error] plus [lastError].
  */
 class EmbeddedServer(
-    private val config: ServerConfig = ServerConfig(),
-    private val localAddressResolver: () -> String? = { NetworkAddressProvider.getLocalIpv4Address() },
-    private val fileRepository: FileRepository,
+    val config: ServerConfig = ServerConfig.DEFAULT,
+    private val addressProvider: NetworkAddressProvider = NetworkAddressProvider(),
 ) {
 
-    private val mutex = Any()
-    private var engine: EmbeddedServer<*, *>? = null
+    private val mutex = Mutex()
+    private var engine: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
 
     private val _status = MutableStateFlow(ServerStatus.Stopped)
-
-    /** Reactive server state for the dashboard. */
     val status: StateFlow<ServerStatus> = _status.asStateFlow()
 
+    private val _localAddress = MutableStateFlow<String?>(null)
+    val localAddress: StateFlow<String?> = _localAddress.asStateFlow()
+
+    /** Port actually bound, or `null` when not running. */
+    private val _boundPort = MutableStateFlow<Int?>(null)
+    val boundPort: StateFlow<Int?> = _boundPort.asStateFlow()
+
+    private val _lastError = MutableStateFlow<String?>(null)
+    val lastError: StateFlow<String?> = _lastError.asStateFlow()
+
+    val isRunning: Boolean
+        get() = engine != null
+
+    /** Scope owned solely by [shutdown]; never `GlobalScope`. */
+    private val shutdownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val shutdownStarted = AtomicBoolean(false)
+
     /**
-     * Starts the server. Safe to call more than once: a second call
-     * while the server is already running fails with
-     * [ServerAlreadyRunningException] instead of spawning a duplicate.
+     * Starts the server on [config.host]:[config.port].
      *
-     * @return [Result.success] once the server is accepting
-     *   connections, or [Result.failure] with [ServerAlreadyRunningException]
-     *   or [PortInUseException] when the port cannot be bound.
+     * Returns `true` when the server is running afterwards
+     * (including when it was already running), `false` when the
+     * bind failed, in which case [status] is [ServerStatus.Error]
+     * and [lastError] describes the failure.
      */
-    fun start(): Result<Unit> = synchronized(mutex) {
-        if (engine != null) {
-            return Result.failure(ServerAlreadyRunningException(config.port))
-        }
+    suspend fun start(): Boolean = mutex.withLock {
+        if (engine != null) return@withLock true
 
-        val candidate = embeddedServer(CIO, port = config.port, host = config.host) {
-            zapLinkModule(config, localAddressResolver, fileRepository)
-        }
+        _status.value = ServerStatus.Starting
+        _lastError.value = null
 
-        try {
-            candidate.start(wait = false)
-            isListening().onFailure { probeFailure ->
-                throw ServerStartFailedException(
-                    "Server did not begin listening on port ${config.port}",
-                    probeFailure,
+        val server = try {
+            embeddedServer(
+                factory = CIO,
+                host = config.host,
+                port = config.port,
+            ) {
+                configureZapLinkServer(
+                    config = config,
+                    addressProvider = addressProvider,
+                    boundPort = { resolvedPort() },
                 )
             }
         } catch (e: Exception) {
-            runCatching {
-                candidate.stop(GracefulShutdownPeriodMs, ForcedShutdownTimeoutMs)
-            }
-            _status.value = _status.value.copy(
-                state = ServerStatus.State.STOPPED,
-                errorMessage = describeFailure(e),
-            )
-            return Result.failure(
-                when (e) {
-                    is BindException -> PortInUseException(config.port, e)
-                    is ServerStartFailedException -> e
-                    else -> ServerStartFailedException(
-                        "Failed to start server: ${e.message ?: e::class.java.simpleName}",
-                        e,
-                    )
-                },
-            )
+            return@withLock failStart(e)
         }
 
-        engine = candidate
-        _status.value = ServerStatus(
-            state = ServerStatus.State.RUNNING,
-            localAddress = localAddressResolver(),
-            port = config.port,
-        )
-        Result.success(Unit)
+        try {
+            withContext(Dispatchers.IO) { server.start(wait = false) }
+        } catch (e: Exception) {
+            runCatching { server.stop(0, 0, TimeUnit.MILLISECONDS) } // grace, timeout
+            return@withLock failStart(e)
+        }
+
+        engine = server
+        _boundPort.value = resolvedPort()
+        _localAddress.value = withContext(Dispatchers.IO) {
+            addressProvider.localIPv4Address()
+        }
+        _status.value = ServerStatus.Running
+        true
     }
 
     /**
-     * Stops the server and releases the port. Idempotent: stopping an
-     * already-stopped server is a no-op.
+     * Stops the server and releases its port. Idempotent: stopping
+     * a stopped server is a no-op. Safe to call after a failed
+     * [start].
      */
-    fun stop() {
-        synchronized(mutex) {
-            val current = engine ?: return
+    suspend fun stop() {
+        mutex.withLock {
+            val current = engine ?: run {
+                _status.value = ServerStatus.Stopped
+                _boundPort.value = null
+                _localAddress.value = null
+                return@withLock
+            }
             engine = null
-            runCatching {
-                current.stop(GracefulShutdownPeriodMs, ForcedShutdownTimeoutMs)
+            try {
+                withContext(Dispatchers.IO) {
+                    // Positional args: shutdownGracePeriod, shutdownTimeout, unit.
+                    current.stop(0, 1000, TimeUnit.MILLISECONDS)
+                }
+            } catch (e: Exception) {
+                // The engine reference is already cleared; the
+                // port is released by the engine's own shutdown.
+            } finally {
+                _boundPort.value = null
+                _localAddress.value = null
+                _status.value = ServerStatus.Stopped
             }
-            _status.value = _status.value.copy(
-                state = ServerStatus.State.STOPPED,
-                errorMessage = null,
-            )
         }
     }
 
     /**
-     * Probes localhost to confirm the engine is actually accepting
-     * connections. Ktor's CIO engine can defer bind failures, so a
-     * successful [start] alone does not guarantee the port is live.
-     *
-     * Returns [Result.failure] with the probe's cause when the port
-     * is unreachable, so the failure stays diagnosable instead of
-     * being silently swallowed.
+     * Stops the server asynchronously from a non-suspend context
+     * (for example `ViewModel.onCleared`, where `viewModelScope`
+     * is already cancelled). Runs at most once.
      */
-    private fun isListening(): Result<Unit> = runCatching {
-        Socket().use { socket ->
-            socket.connect(InetSocketAddress("127.0.0.1", config.port), ProbeTimeoutMs)
+    fun shutdown() {
+        if (!shutdownStarted.compareAndSet(false, true)) return
+        shutdownScope.launch {
+            try {
+                stop()
+            } finally {
+                shutdownScope.cancel()
+            }
         }
     }
 
-    /**
-     * Builds the user-facing error message. Includes the exception
-     * cause when present so low-level failures (e.g. a refused probe
-     * connection) remain visible in the UI instead of being hidden
-     * behind a generic message.
-     */
-    private fun describeFailure(e: Exception): String {
-        val base = when (e) {
-            is BindException -> "Port ${config.port} is already in use."
-            else -> "Failed to start server: ${e.message ?: e::class.java.simpleName}"
+    private fun failStart(error: Exception): Boolean {
+        _boundPort.value = null
+        _localAddress.value = null
+        _lastError.value = when (error) {
+            is BindException -> "Could not bind ${config.host}:${config.port}: " +
+                (error.message ?: "address already in use")
+            is IOException -> error.message ?: "I/O error starting the server"
+            else -> error.message ?: "Failed to start the server"
         }
-        val cause = e.cause ?: return base
-        val causeText = cause.message?.let { "${cause::class.java.simpleName}: $it" }
-            ?: cause::class.java.simpleName
-        return "$base (caused by $causeText)"
+        _status.value = ServerStatus.Error
+        return false
     }
 
-    private companion object {
-        const val GracefulShutdownPeriodMs = 500L
-        const val ForcedShutdownTimeoutMs = 1_000L
-        const val ProbeTimeoutMs = 2_000
-    }
+    private suspend fun resolvedPort(): Int =
+        engine?.engine?.resolvedConnectors()?.firstOrNull()?.port
+            ?: config.port
 }
-
-/** Thrown (as a [Result.failure]) when a server is already running. */
-class ServerAlreadyRunningException(port: Int) :
-    Exception("A ZapLink server instance is already running on port $port.")
-
-/** Thrown (as a [Result.failure]) when the requested port cannot be bound. */
-class PortInUseException(port: Int, cause: Throwable? = null) :
-    Exception("Port $port is already in use; try again later.", cause)
-
-/** Internal: server started but never began listening. */
-private class ServerStartFailedException(message: String, cause: Throwable? = null) :
-    Exception(message, cause)
-
-/**
- * JSON payload returned by `GET /api/v1/info`.
- */
-@Serializable
-data class ServerInfo(
-    val app: String,
-    val version: String,
-    val status: String,
-    val port: Int,
-    val localAddress: String?,
-)
-
-private const val APP_NAME = "ZapLink"
-private const val APP_VERSION = "0.1.0"
-
-/**
- * Wires the ZapLink routes and content negotiation into a Ktor
- * [Application]. Kept as a top-level extension so it is reusable and
- * testable independently of the lifecycle wrapper.
- */
-internal fun Application.zapLinkModule(
-    config: ServerConfig,
-    localAddressResolver: () -> String?,
-    fileRepository: FileRepository,
-) {
-    install(ContentNegotiation) {
-        json()
-    }
-
-    routing {
-        get("/api/v1/info") {
-            call.respond(
-                ServerInfo(
-                    app = APP_NAME,
-                    version = APP_VERSION,
-                    status = "running",
-                    port = config.port,
-                    localAddress = localAddressResolver(),
-                ),
-            )
-        }
-
-        get("/") {
-            val files = fileRepository.listFiles()
-            call.respondText(
-                text = buildHomePage(files),
-                contentType = ContentType.Text.Html,
-                status = HttpStatusCode.OK,
-            )
-        }
-
-        fileRoutes(fileRepository)
-    }
-}
-
-/**
- * Minimal self-contained HTML page serving as the LAN browser
- * interface: server status plus the list of shareable files with
- * download links. No external assets, no scripts: works offline on
- * any device that can reach the LAN.
- */
-private fun buildHomePage(files: List<SharedFile>): String {
-    val fileList = if (files.isEmpty()) {
-        "<p class=\"empty\">No files available yet. Add files from the ZapLink app on your phone.</p>"
-    } else {
-        val items = files.joinToString(separator = "\n                ") { file ->
-            """
-                <li>
-                    <a class="download" href="/api/v1/files/${file.id}" download>${escapeHtml(file.name)}</a>
-                    <span class="meta">${escapeHtml(file.mimeType)} &middot; ${humanReadableSize(file.sizeBytes)} &middot; ${escapeHtml(file.source.label)}</span>
-                </li>
-            """.trimIndent()
-        }
-        "<ul class=\"files\">\n                $items\n            </ul>"
-    }
-
-    return """
-    <!DOCTYPE html>
-    <html lang="en">
-    <head>
-        <meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>$APP_NAME</title>
-        <style>
-            body {
-                font-family: system-ui, sans-serif;
-                margin: 0;
-                padding: 2rem;
-                background: #101418;
-                color: #e6e9ec;
-                display: flex;
-                justify-content: center;
-            }
-            main {
-                max-width: 40rem;
-                width: 100%;
-            }
-            h1 { color: #7fd0ff; }
-            h2 { color: #b8c4cc; font-size: 1.1rem; margin-top: 2rem; }
-            .status {
-                padding: 1rem;
-                border-radius: 8px;
-                background: #17321f;
-                border: 1px solid #2e7d46;
-            }
-            ul.files { list-style: none; padding: 0; margin: 1rem 0; }
-            ul.files li {
-                display: flex;
-                flex-wrap: wrap;
-                align-items: baseline;
-                gap: 0.5rem;
-                padding: 0.6rem 0.25rem;
-                border-bottom: 1px solid #232a31;
-            }
-            a.download {
-                color: #7fd0ff;
-                font-weight: 600;
-                text-decoration: none;
-                word-break: break-all;
-            }
-            a.download:hover { text-decoration: underline; }
-            .meta { color: #8b98a1; font-size: 0.85rem; }
-            .empty { color: #8b98a1; }
-            .refresh { color: #7fd0ff; font-size: 0.9rem; }
-        </style>
-    </head>
-    <body>
-        <main>
-            <h1>$APP_NAME</h1>
-            <div class="status">
-                <strong>Server status: running</strong>
-                <p>This server is reachable. You can share files from your phone to this device.</p>
-            </div>
-            <h2>Files (${files.size})</h2>
-            $fileList
-            <p><a class="refresh" href="/">Refresh</a></p>
-        </main>
-    </body>
-    </html>
-""".trimIndent()
-}
-
-/** Escapes text for safe inclusion in HTML. */
-private fun escapeHtml(value: String): String = value
-    .replace("&", "&amp;")
-    .replace("<", "&lt;")
-    .replace(">", "&gt;")
-    .replace("\"", "&quot;")
-    .replace("'", "&#39;")
-
-/** Human-readable byte size, e.g. `1.5 MB`. */
-private fun humanReadableSize(bytes: Long): String {
-    if (bytes <= 0) return "0 B"
-    val units = listOf("B", "KB", "MB", "GB", "TB")
-    var value = bytes.toDouble()
-    var index = 0
-    while (value >= 1024.0 && index < units.lastIndex) {
-        value /= 1024.0
-        index++
-    }
-    return if (index == 0) "${bytes} B" else "%.1f %s".format(value, units[index])
-}
-
-/** Short human label for a file's origin, shown in the browser UI. */
-private val com.zaplink.transfer.FileSource.label: String
-    get() = when (this) {
-        com.zaplink.transfer.FileSource.MEDIA -> "device media"
-        com.zaplink.transfer.FileSource.USER_ADDED -> "user added"
-    }

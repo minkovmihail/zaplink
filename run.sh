@@ -1,120 +1,143 @@
 #!/usr/bin/env bash
+# Build ZapLink and launch it on the default available Android emulator.
 #
-# run.sh — Start the installed emulator (if not already running), build
-# ZapLink, install it, and launch it.
+# Behaviour:
+#   - If an emulator/device is already connected, it is reused.
+#   - Otherwise the first AVD reported by `emulator -list-avds` is started
+#     (override with AVD_NAME=<avd>).
+#   - The debug build is then compiled, installed, and launched.
 #
-# Usage:
-#   ./run.sh              # start emulator if needed, then build & run
-#   ./run.sh --no-emulator  # skip emulator launch (device must be connected)
+# Prerequisites: JDK 17 and an Android SDK with `platform-tools` and
+# `emulator`. The SDK is taken from ANDROID_HOME / ANDROID_SDK_ROOT,
+# then local.properties (sdk.dir), then the usual default locations.
 
 set -euo pipefail
 
 cd "$(dirname "$0")"
 
-APP_ID="com.zaplink"
-MAIN_ACTIVITY=".MainActivity"
-BOOT_TIMEOUT_SECONDS=300
+PACKAGE_ID="com.zaplink"
+ACTIVITY="com.zaplink/.MainActivity"
+APK="app/build/outputs/apk/debug/app-debug.apk"
+BOOT_TIMEOUT_SECONDS=180
+DEVICE_TIMEOUT_SECONDS=120
 
-# --- Locate SDK -------------------------------------------------------
-SDK=""
-if [[ -n "${ANDROID_HOME:-}" && -x "$ANDROID_HOME/emulator/emulator" ]]; then
-    SDK="$ANDROID_HOME"
-elif [[ -n "${ANDROID_SDK_ROOT:-}" && -x "$ANDROID_SDK_ROOT/emulator/emulator" ]]; then
-    SDK="$ANDROID_SDK_ROOT"
-elif [[ -f "local.properties" ]]; then
-    sdk_prop="$(grep -E '^sdk[.]dir=' local.properties | cut -d'=' -f2- | tr -d '\r')"
-    if [[ -n "$sdk_prop" && -x "$sdk_prop/emulator/emulator" ]]; then
-        SDK="$sdk_prop"
-    fi
-fi
-if [[ -z "$SDK" && -x "$HOME/Android/Sdk/emulator/emulator" ]]; then
-    SDK="$HOME/Android/Sdk"
-fi
-
-if [[ -z "$SDK" ]]; then
-    echo "ERROR: Android SDK (with emulator) not found." >&2
-    echo "       Set ANDROID_HOME or sdk.dir in local.properties." >&2
-    exit 1
-fi
-
-ADB="$SDK/platform-tools/adb"
-EMULATOR="$SDK/emulator/emulator"
-
-if [[ ! -x "$ADB" ]]; then
-    echo "ERROR: adb not found at $ADB" >&2
-    exit 1
-fi
-
-# --- Pick an AVD -------------------------------------------------------
-pick_avd() {
-    # Use ZAPLINK_AVD if set, otherwise the first installed AVD.
-    if [[ -n "${ZAPLINK_AVD:-}" ]]; then
-        echo "$ZAPLINK_AVD"
-    else
-        "$EMULATOR" -list-avds | head -n 1
-    fi
+log() {
+    printf '[run.sh] %s\n' "$*"
 }
 
-# --- Start emulator if none is connected -------------------------------
-START_EMULATOR=true
-for arg in "$@"; do
-    case "$arg" in
-        --no-emulator) START_EMULATOR=false ;;
-    esac
-done
+fail() {
+    printf '[run.sh] ERROR: %s\n' "$*" >&2
+    exit 1
+}
 
-if [[ "$START_EMULATOR" == true ]]; then
-    RUNNING_DEVICE="$("$ADB" devices | awk 'NR > 1 && $2 == "device" {print $1}' | head -n 1)"
-
-    if [[ -z "$RUNNING_DEVICE" ]]; then
-        AVD="$(pick_avd)"
-        if [[ -z "$AVD" ]]; then
-            echo "ERROR: No AVDs installed. Create one with Android Studio," >&2
-            echo "       or set ZAPLINK_AVD=<name>." >&2
-            exit 1
+# ---------------------------------------------------------------- SDK ----
+find_sdk() {
+    local candidate
+    for candidate in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}"; do
+        if [ -n "$candidate" ] && [ -x "$candidate/platform-tools/adb" ]; then
+            printf '%s' "$candidate"
+            return 0
         fi
-        echo "Starting emulator '$AVD'..."
-        nohup "$EMULATOR" -avd "$AVD" >/dev/null 2>&1 &
-        EMULATOR_PID=$!
+    done
 
-        echo "Waiting for emulator to come online (timeout: ${BOOT_TIMEOUT_SECONDS}s)..."
-        "$ADB" wait-for-device
-
-        echo "Waiting for boot to complete..."
-        BOOTED=""
-        for ((i = 0; i < BOOT_TIMEOUT_SECONDS; i += 5)); do
-            BOOT_STATE="$("$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
-            if [[ "$BOOT_STATE" == "1" ]]; then
-                BOOTED=true
-                break
-            fi
-            if ! kill -0 "$EMULATOR_PID" 2>/dev/null; then
-                echo "ERROR: Emulator process exited unexpectedly." >&2
-                exit 1
-            fi
-            sleep 5
-        done
-
-        if [[ -z "$BOOTED" ]]; then
-            echo "ERROR: Emulator did not finish booting within ${BOOT_TIMEOUT_SECONDS}s." >&2
-            exit 1
+    if [ -f local.properties ]; then
+        candidate="$(sed -n 's/^sdk\.dir=//p' local.properties | head -n 1 | sed 's/\\ / /g')"
+        if [ -n "$candidate" ] && [ -x "$candidate/platform-tools/adb" ]; then
+            printf '%s' "$candidate"
+            return 0
         fi
-        echo "Emulator booted."
-    else
-        echo "Using already-running device: $RUNNING_DEVICE"
     fi
+
+    for candidate in "$HOME/Android/Sdk" "$HOME/Library/Android/sdk" \
+        "/opt/android-sdk" "/usr/lib/android-sdk"; do
+        if [ -x "$candidate/platform-tools/adb" ]; then
+            printf '%s' "$candidate"
+            return 0
+        fi
+    done
+
+    return 1
+}
+
+SDK_DIR="$(find_sdk)" || fail "Android SDK not found. Set ANDROID_HOME (or sdk.dir in local.properties)."
+export ANDROID_HOME="$SDK_DIR"
+ADB="$SDK_DIR/platform-tools/adb"
+EMULATOR="$SDK_DIR/emulator/emulator"
+[ -x "$ADB" ] || fail "adb not found at $ADB"
+[ -x "$EMULATOR" ] || fail "emulator binary not found at $EMULATOR"
+command -v java >/dev/null 2>&1 || fail "java not found on PATH (JDK 17 required)."
+
+# ------------------------------------------------------------- Device ----
+# Prints the serial of the first device in state "device", or nothing.
+find_device() {
+    "$ADB" devices 2>/dev/null \
+        | awk 'NR > 1 && $2 == "device" { print $1; exit }'
+}
+
+wait_for_device() {
+    local deadline=$((SECONDS + DEVICE_TIMEOUT_SECONDS)) serial
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        serial="$(find_device)"
+        if [ -n "$serial" ]; then
+            printf '%s' "$serial"
+            return 0
+        fi
+        sleep 2
+    done
+    return 1
+}
+
+wait_for_boot() {
+    local serial="$1" deadline=$((SECONDS + BOOT_TIMEOUT_SECONDS))
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        if [ "$("$ADB" -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+            return 0
+        fi
+        sleep 2
+    done
+    return 1
+}
+
+"$ADB" start-server
+
+SERIAL="$(find_device || true)"
+if [ -n "$SERIAL" ]; then
+    log "Using already-connected device: $SERIAL"
+else
+    AVD="${AVD_NAME:-}"
+    if [ -z "$AVD" ]; then
+        AVD="$( "$EMULATOR" -list-avds 2>/dev/null | head -n 1 )"
+    fi
+    [ -n "$AVD" ] || fail "No device connected and no AVD found (emulator -list-avds is empty)."
+    case "$("$EMULATOR" -list-avds 2>/dev/null)" in
+        *"$AVD"*) ;;
+        *) fail "AVD '$AVD' not found. Available: $($EMULATOR -list-avds | tr '\n' ' ')" ;;
+    esac
+
+    log "No device connected; starting emulator AVD '$AVD'..."
+    nohup "$EMULATOR" -avd "$AVD" \
+        >>"${TMPDIR:-/tmp}/zaplink-emulator-$AVD.log" 2>&1 &
+    disown
+
+    SERIAL="$(wait_for_device)" || fail "Timed out waiting for emulator '$AVD' to appear in 'adb devices'."
+    log "Emulator is up: $SERIAL"
 fi
 
-# --- Build, install, launch --------------------------------------------
-echo "Building debug APK..."
+wait_for_boot "$SERIAL" || fail "Timed out waiting for '$SERIAL' to finish booting (sys.boot_completed != 1)."
+log "Device '$SERIAL' booted."
+
+# --------------------------------------------------------------- Build ----
+log "Compiling debug build..."
 ./gradlew assembleDebug
 
-echo "Installing on emulator..."
-"$ADB" install -r app/build/outputs/apk/debug/app-debug.apk
+[ -f "$APK" ] || fail "Expected APK not found at $APK after build."
 
-echo "Launching $APP_ID/$MAIN_ACTIVITY ..."
-"$ADB" shell am start -n "$APP_ID/$MAIN_ACTIVITY"
+log "Installing $APK on $SERIAL..."
+"$ADB" -s "$SERIAL" install -r "$APK"
 
-echo "Done. ZapLink is running."
+# -------------------------------------------------------------- Launch ----
+log "Launching $ACTIVITY..."
+"$ADB" -s "$SERIAL" shell am start -W -n "$ACTIVITY"
 
+log "Done: ZapLink launched on $SERIAL."
 #adb forward tcp:8080 tcp:8080

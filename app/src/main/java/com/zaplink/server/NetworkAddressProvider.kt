@@ -1,40 +1,57 @@
 package com.zaplink.server
 
 import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.NetworkInterface
+import java.net.SocketException
 
 /**
- * Resolves the phone's local IPv4 address on the LAN.
+ * Resolves this device's local IPv4 address for display and for
+ * building LAN URLs.
  *
- * Enumeration of network interfaces requires no runtime permissions
- * on Android, so this stays lightweight and privacy-friendly.
+ * Uses only `java.net.NetworkInterface`, so it needs no Android
+ * permission and runs identically in JVM unit tests. The address
+ * is re-read on each call: Wi-Fi addresses can change while the
+ * server is running.
  */
-object NetworkAddressProvider {
+class NetworkAddressProvider {
 
-    /**
-     * Returns the first site-local (private) IPv4 address found on an
-     * up, non-loopback interface, or `null` when no such address
-     * exists (for example, when no Wi-Fi network is connected).
-     */
-    fun getLocalIpv4Address(): String? {
-        val interfaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull()
-            ?: return null
-
-        var fallback: String? = null
-        for (networkInterface in interfaces) {
-            val isUp = runCatching { networkInterface.isUp }.getOrDefault(false)
-            if (!isUp || networkInterface.isLoopback) continue
-
-            for (address in networkInterface.inetAddresses) {
-                if (address !is Inet4Address || address.isLoopbackAddress) continue
-                if (address.isSiteLocalAddress) {
-                    return address.hostAddress
-                }
-                if (fallback == null) {
-                    fallback = address.hostAddress
-                }
-            }
+    /** Local IPv4 address preferred for LAN access, or `null`. */
+    fun localIPv4Address(): String? {
+        return try {
+            val candidates = NetworkInterface.getNetworkInterfaces()
+                .toList()
+                .filter { it.isUp && !it.isLoopback }
+                .flatMap { it.inetAddresses.toList() }
+            selectPreferredIPv4Address(candidates)
+        } catch (e: SocketException) {
+            null
         }
-        return fallback
+    }
+
+    companion object {
+
+        /**
+         * Picks the address other LAN devices should use from
+         * [addresses]: a site-local (RFC 1918) IPv4 address first,
+         * then any other non-loopback, non-link-local, non-multicast
+         * IPv4 address. IPv6, loopback and link-local addresses
+         * (e.g. `169.254.x.x`) are never selected. Returns `null`
+         * when no usable address exists.
+         */
+        internal fun selectPreferredIPv4Address(
+            addresses: Collection<InetAddress>,
+        ): String? {
+            val usable = addresses.filter { address ->
+                address is Inet4Address &&
+                    !address.isLoopbackAddress &&
+                    !address.isLinkLocalAddress &&
+                    !address.isMulticastAddress
+            }
+            return usable
+                .sortedBy { if ((it as Inet4Address).isSiteLocalAddress) 0 else 1 }
+                .firstOrNull()
+                ?.hostAddress
+        }
     }
 }

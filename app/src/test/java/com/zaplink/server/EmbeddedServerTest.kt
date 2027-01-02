@@ -1,216 +1,167 @@
 package com.zaplink.server
 
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.cio.CIO as ClientCIO
-import io.ktor.client.request.get
-import io.ktor.client.statement.bodyAsText
+import com.zaplink.core.ServerStatus
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.net.ConnectException
+import java.net.HttpURLConnection
 import java.net.ServerSocket
+import java.net.URL
 
 /**
- * Integration-style tests that exercise the real embedded Ktor CIO
- * server over HTTP on localhost. Ports are chosen dynamically to
- * avoid clashes with other tests or a running dev server.
+ * Real CIO server integration tests on an ephemeral port
+ * (port 0), exercising start/stop, duplicate starts, port
+ * conflicts and the actual HTTP routes.
  */
 class EmbeddedServerTest {
 
-    private var server: EmbeddedServer? = null
+    private data class HttpResult(val statusCode: Int, val contentType: String?, val body: String)
 
-    @After
-    fun tearDown() {
-        server?.stop()
-        server = null
+    private fun httpGet(url: String): HttpResult {
+        val connection = URL(url).openConnection() as HttpURLConnection
+        connection.requestMethod = "GET"
+        connection.connectTimeout = 5_000
+        connection.readTimeout = 5_000
+        try {
+            val body = if (connection.responseCode in 200..399) {
+                connection.inputStream.bufferedReader().readText()
+            } else {
+                connection.errorStream?.bufferedReader()?.readText().orEmpty()
+            }
+            return HttpResult(connection.responseCode, connection.contentType, body)
+        } finally {
+            connection.disconnect()
+        }
     }
 
-    @Test
-    fun `info endpoint returns valid json`() = runBlocking {
-        val port = freePort()
-        server = startServer(port)
-
-        val json = Json.parseToJsonElement(fetch("http://127.0.0.1:$port/api/v1/info")).jsonObject
-        assertEquals("ZapLink", json["app"]!!.jsonPrimitive.content)
-        assertEquals("running", json["status"]!!.jsonPrimitive.content)
-        assertEquals(port.toString(), json["port"]!!.jsonPrimitive.content)
-        assertTrue("version should be non-blank", json["version"]!!.jsonPrimitive.content.isNotBlank())
-    }
+    private fun ephemeralServer() = EmbeddedServer(ServerConfig(port = 0))
 
     @Test
-    fun `home page returns html`() = runBlocking {
-        val port = freePort()
-        server = startServer(port)
+    fun startThenStopUpdatesStatusAndBoundPort() = runBlocking {
+        val server = ephemeralServer()
+        try {
+            assertEquals(ServerStatus.Stopped, server.status.value)
+            assertTrue(server.start())
+            assertEquals(ServerStatus.Running, server.status.value)
+            assertNotNull(server.boundPort.value)
+            assertTrue(server.boundPort.value!! != 0)
 
-        val html = fetch("http://127.0.0.1:$port/")
-        assertTrue(html.contains("ZapLink"))
-        assertTrue(html.contains("Server status: running"))
-        assertTrue(html.contains("reachable"))
-    }
+            server.stop()
+            assertEquals(ServerStatus.Stopped, server.status.value)
+            assertNull(server.boundPort.value)
+            assertNull(server.localAddress.value)
 
-    @Test
-    fun `unknown route returns not found`() = runBlocking {
-        val port = freePort()
-        server = startServer(port)
-
-        val statusCode = withClient { client -> client.get("http://127.0.0.1:$port/nope").status.value }
-        assertEquals(404, statusCode)
-    }
-
-    @Test
-    fun `server starts and stops`() {
-        val port = freePort()
-        server = EmbeddedServer(
-            config = ServerConfig(port = port),
-            localAddressResolver = { "10.0.0.5" },
-            fileRepository = FakeFileRepository(),
-        )
-
-        assertTrue("start should succeed", server!!.start().isSuccess)
-        assertEquals(ServerStatus.State.RUNNING, server!!.status.value.state)
-        assertEquals("10.0.0.5", server!!.status.value.localAddress)
-        assertEquals("http://10.0.0.5:$port", server!!.status.value.shareUrl)
-
-        server!!.stop()
-        assertEquals(ServerStatus.State.STOPPED, server!!.status.value.state)
-
-        // Port is released and can be reused.
-        ServerSocket(port).use { /* rebind succeeded */ }
-    }
-
-    @Test
-    fun `duplicate start is rejected`() {
-        val port = freePort()
-        server = EmbeddedServer(
-            config = ServerConfig(port = port),
-            localAddressResolver = { null },
-            fileRepository = FakeFileRepository(),
-        )
-
-        assertTrue(server!!.start().isSuccess)
-
-        val second = server!!.start()
-        assertTrue("second start must fail", second.isFailure)
-        assertTrue(
-            "failure should be ServerAlreadyRunningException",
-            second.exceptionOrNull() is ServerAlreadyRunningException,
-        )
-        assertEquals(ServerStatus.State.RUNNING, server!!.status.value.state)
-    }
-
-    @Test
-    fun `port conflict is handled gracefully`() {
-        val port = freePort()
-        // Occupy the port so the embedded server cannot bind it.
-        ServerSocket(port).use { blocked ->
-            val candidate = EmbeddedServer(
-                config = ServerConfig(port = blocked.localPort),
-                localAddressResolver = { null },
-                fileRepository = FakeFileRepository(),
-            )
-
-            val result = candidate.start()
-            assertTrue("start should fail on occupied port", result.isFailure)
-            assertTrue(
-                "failure should be PortInUseException",
-                result.exceptionOrNull() is PortInUseException,
-            )
-            assertEquals(ServerStatus.State.STOPPED, candidate.status.value.state)
-            assertNotNull(candidate.status.value.errorMessage)
+            // Stopping a stopped server is a no-op.
+            server.stop()
+            assertEquals(ServerStatus.Stopped, server.status.value)
+        } finally {
+            server.stop()
         }
     }
 
     @Test
-    fun `probe failure keeps the underlying cause diagnosable`() {
-        // Bind to a loopback alias the localhost probe never targets,
-        // so the probe is guaranteed to be refused. The failure must
-        // carry the probe's cause instead of swallowing it.
-        val port = freePort()
-        val candidate = EmbeddedServer(
-            config = ServerConfig(host = "127.0.0.2", port = port),
-            localAddressResolver = { null },
-            fileRepository = FakeFileRepository(),
-        )
+    fun duplicateStartDoesNotCreateSecondInstance() = runBlocking {
+        val server = ephemeralServer()
+        try {
+            assertTrue(server.start())
+            val firstPort = server.boundPort.value
+            assertTrue(server.start())
+            assertEquals(ServerStatus.Running, server.status.value)
+            assertEquals(firstPort, server.boundPort.value)
 
-        val result = candidate.start()
-        assertTrue("start should fail when the probe cannot connect", result.isFailure)
-        assertTrue(
-            "failure should carry the probe cause",
-            result.exceptionOrNull()?.cause is ConnectException,
-        )
-        assertEquals(ServerStatus.State.STOPPED, candidate.status.value.state)
-        val errorMessage = candidate.status.value.errorMessage
-        assertNotNull("error message should be set", errorMessage)
-        assertTrue(
-            "error message should surface the cause",
-            errorMessage!!.contains("ConnectException"),
-        )
-    }
-
-    @Test
-    fun `stop without start is a no-op`() {
-        val candidate = EmbeddedServer(
-            config = ServerConfig(port = freePort()),
-            fileRepository = FakeFileRepository(),
-        )
-        candidate.stop()
-        assertEquals(ServerStatus.State.STOPPED, candidate.status.value.state)
-    }
-
-    @Test
-    fun `local address resolver result surfaces in info`() {
-        val port = freePort()
-        server = EmbeddedServer(
-            config = ServerConfig(port = port),
-            localAddressResolver = { "192.168.4.9" },
-            fileRepository = FakeFileRepository(),
-        )
-        server!!.start()
-        val info = runBlocking {
-            Json.parseToJsonElement(fetch("http://127.0.0.1:$port/api/v1/info")).jsonObject
+            server.stop()
+            assertEquals(ServerStatus.Stopped, server.status.value)
+        } finally {
+            server.stop()
         }
-        assertEquals("192.168.4.9", info["localAddress"]!!.jsonPrimitive.content)
     }
-
-    private fun startServer(port: Int): EmbeddedServer {
-        val candidate = EmbeddedServer(
-            config = ServerConfig(port = port),
-            localAddressResolver = { "127.0.0.1" },
-            fileRepository = FakeFileRepository(),
-        )
-        assertTrue("start should succeed", candidate.start().isSuccess)
-        return candidate
-    }
-
-    private fun freePort(): Int = ServerSocket(0).use { it.localPort }
-
-    private fun <T> withClient(block: suspend (HttpClient) -> T): T =
-        HttpClient(ClientCIO).use { client -> runBlocking { block(client) } }
-
-    private fun fetch(url: String): String = withClient { client ->
-        client.get(url).bodyAsText()
-    }
-}
-
-/**
- * Pure-JVM sanity checks for the address resolver. NetworkInterface
- * enumeration is plain Java, so it works without Android.
- */
-class NetworkAddressProviderTest {
 
     @Test
-    fun `returns null or a valid ipv4 string`() {
-        val address = NetworkAddressProvider.getLocalIpv4Address()
-        if (address != null) {
-            val parts = address.split(".")
-            assertEquals(4, parts.size)
-            assertTrue(parts.all { it.toIntOrNull() in 0..255 })
+    fun canRestartAfterStop() = runBlocking {
+        val server = ephemeralServer()
+        try {
+            assertTrue(server.start())
+            server.stop()
+            assertEquals(ServerStatus.Stopped, server.status.value)
+            assertTrue(server.start())
+            assertEquals(ServerStatus.Running, server.status.value)
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun infoEndpointReturnsValidJson() = runBlocking {
+        val server = ephemeralServer()
+        try {
+            assertTrue(server.start())
+            val port = requireNotNull(server.boundPort.value)
+            val result = httpGet("http://127.0.0.1:$port/api/v1/info")
+
+            assertEquals(200, result.statusCode)
+            assertTrue(result.contentType.orEmpty().contains("application/json"))
+            val info = Json { ignoreUnknownKeys = true }
+                .decodeFromString<ServerInfo>(result.body)
+            assertEquals("ZapLink", info.name)
+            assertEquals("v1", info.apiVersion)
+            assertEquals("running", info.status)
+            assertEquals(port, info.port)
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun rootReturnsHtmlConfirmingReachability() = runBlocking {
+        val server = ephemeralServer()
+        try {
+            assertTrue(server.start())
+            val port = requireNotNull(server.boundPort.value)
+            val result = httpGet("http://127.0.0.1:$port/")
+
+            assertEquals(200, result.statusCode)
+            assertTrue(result.contentType.orEmpty().contains("text/html"))
+            assertTrue(result.body.contains("ZapLink"))
+            assertTrue(result.body.contains("Running"))
+            assertTrue(result.body.contains("reachable", ignoreCase = true))
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun portConflictFailsGracefullyWithErrorStatus() = runBlocking {
+        ServerSocket(0).use { blocker ->
+            val server = EmbeddedServer(ServerConfig(port = blocker.localPort))
+            assertFalse(server.start())
+            assertEquals(ServerStatus.Error, server.status.value)
+            assertNotNull(server.lastError.value)
+            assertNull(server.boundPort.value)
+            // Recovery: stopping after a failed start is a no-op.
+            server.stop()
+            assertEquals(ServerStatus.Stopped, server.status.value)
+        }
+    }
+
+    @Test
+    fun concurrentStartsProduceSingleRunningInstance() = runBlocking {
+        val server = ephemeralServer()
+        try {
+            val first = async { server.start() }
+            val second = async { server.start() }
+            assertTrue(first.await())
+            assertTrue(second.await())
+            assertEquals(ServerStatus.Running, server.status.value)
+            server.stop()
+            assertEquals(ServerStatus.Stopped, server.status.value)
+        } finally {
+            server.stop()
         }
     }
 }

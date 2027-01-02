@@ -1,59 +1,62 @@
 # ZapLink
 
-ZapLink is a lightweight, zero-account, local-network file and
-clipboard sharing application for Android. The phone hosts an
-embedded HTTP server; other devices on the same network use a
-browser to upload and download files. No cloud, no accounts, no
-mandatory desktop application.
+A lightweight, zero-account, local-network file-sharing app for
+Android. An Android phone hosts a local web interface; other
+devices on the same network use a browser to upload and download
+files. No cloud, no accounts, no internet required.
 
-> **Status: Milestone M0** — project scaffold and dashboard UI only.
-> No server, transfers, or discovery are implemented yet.
+**Status: Milestone M1** — embedded Ktor CIO server on
+`0.0.0.0:8080`. Tap **Start Sharing** in the app, then open
+`http://<phone-ip>:8080` from another device on the same Wi-Fi
+network; `GET /api/v1/info` returns JSON. Uploads, downloads,
+security and discovery arrive in later milestones.
 
 ## Requirements
 
 - JDK 17
-- Android SDK with platform 36 (set `sdk.dir` in `local.properties`
-  or export `ANDROID_HOME`)
+- Android Studio Ladybug or later (or just the command line)
+- Android SDK with API level 36 and build-tools 36.0.0
+- A device or emulator running Android 8.0 (API 26) or later
 
-## Build
-
-```bash
-./gradlew assembleDebug
-```
-
-The debug APK is written to `app/build/outputs/apk/debug/`.
-
-## Run
+## Build and run
 
 ```bash
-./gradlew installDebug
+./gradlew assembleDebug   # debug APK: app/build/outputs/apk/debug/
+./gradlew testDebugUnitTest
+./gradlew installDebug    # install on a connected device/emulator
+./gradlew clean
 ```
-
-Or open the project in Android Studio (Ladybug or newer) and press
-Run. Min SDK 26 (Android 8.0), target/compile SDK 36.
 
 ## Project structure
 
+Single Android application module (`:app`), package `com.zaplink`:
+
 ```
-app/src/main/java/com/zaplink/
-├── ZapLinkApp.kt        # Application entry point
-├── MainActivity.kt      # Single activity, hosts Compose UI
-├── core/                # Shared utilities (future)
-├── ui/
-│   ├── theme/           # Material 3 theme
-│   ├── navigation/      # Navigation (future)
-│   └── dashboard/       # Dashboard screen
-├── server/              # Embedded HTTP server (M1+)
-├── transfer/            # File transfer logic (M1+)
-├── security/            # Access tokens & auth (M2+)
-├── discovery/           # Network discovery (M3+)
-├── service/             # Foreground service (M1+)
-└── platform/            # Platform integrations (future)
+com.zaplink
+├── core        # Shared models and utilities
+├── ui          # Compose UI: theme, navigation, dashboard
+├── server      # Embedded local HTTP server (M1)
+├── transfer    # Streaming file transfers (later)
+├── security    # Validation and authentication (later)
+├── discovery   # Local-network discovery (later)
+├── service     # Android services (later)
+└── platform    # Storage / permission adapters (later)
 ```
 
 ## Permissions
 
-- `INTERNET` — required for the embedded local HTTP server
-  (foundation lands in M1).
+Only `INTERNET` is declared, used by the local HTTP server to
+bind a socket and accept connections. No other permissions are
+requested yet.
 
-No other permissions are declared.
+## Technology
+
+- Kotlin 2.3.21, Jetpack Compose (BOM 2026.06.01), Material 3
+- Ktor 3.6.3 (server core + CIO), kotlinx-serialization 1.11.0
+- Android Gradle Plugin 9.2.1, Gradle 9.9.4 (wrapper)
+- minSdk 26, compileSdk/targetSdk 36
+- Version catalog: `gradle/libs.versions.toml`
+
+## License
+
+TBD

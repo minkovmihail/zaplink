@@ -1,28 +1,31 @@
 # Gradle
 .gradle/
 build/
-!gradle/wrapper/gradle-wrapper.jar
-
-# Local configuration (SDK path, keystore properties, etc.)
+**/build/
 local.properties
-*.keystore
-*.jks
+gradle/gradle-daemon.*
 
-# Android Studio / IntelliJ
+# Android / IntelliJ
 .idea/
 *.iml
+*.ipr
+*.iws
 captures/
 .externalNativeBuild/
 .cxx/
+out/
 
-# OS
-.DS_Store
-Thumbs.db
+# Keystores and signing
+*.jks
+*.keystore
+keystore.properties
 
-# Build artifacts
+# Generated / temporary
+*.log
 *.apk
 *.aab
-*.ap_
 *.dex
-
-opencode.json
+*.class
+*.tmp
+.DS_Store
+Thumbs.db
